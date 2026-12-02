@@ -1491,7 +1491,130 @@ def filter_COMPASS_PI_MINUS_2024():
             Q2av = (data.iloc[i,1]+data.iloc[i,0])/2.*(data.iloc[i,3]+data.iloc[i,2])/2.*cme**2.
             print('  - {high: %7.5f, low: %7.5f, value: %7.5f}'
                   % (Q2av, Q2av, Q2av) , file=f)
-            
+
+# COMPASS - SIDIS, PI+/PI- on isoscalar (6LiD) target, 2025 Addendum
+# (arXiv:2512.23727, HEPData ins3096394). Same data as PLB 764 (2017) 1
+# (HEPData ins1444985, filtered above as *_DECORR) re-corrected with
+# DJANGOH radiative corrections; bins without a DJANGOH RC are dropped
+# (306 instead of 311 points). Systematic uncertainties are unchanged
+# w.r.t. 2017, hence the same split of PLB 764, Sec. 3.5: 80% correlated
+# bin-to-bin, 60% uncorrelated (0.8^2 + 0.6^2 = 1), the latter added in
+# quadrature to the (rescaled) statistical uncertainty.
+# The 2025 table only provides bin midpoints for x, y, z and no <Q2>:
+# bin averages <x>, <y>, <z>, <Q2> are taken from the 2017 table for the
+# same (x, y, z) bin (identical binning); midpoints (and Q2 = x y (s - M^2))
+# are used as a fallback if a bin is not found.
+def filter_COMPASS_PI_2025(charge):
+    sign    = 'PLUS' if charge > 0 else 'MINUS'
+    latex   = '+' if charge > 0 else '-'
+    nameexp = 'COMPASS_PI_' + sign + '_2025'
+    infile  = 'COMPASS_2025/HEPData-ins3096394-v1-Table_pi+_pi-.csv'
+    oldfile = 'COMPASS/HEPData-ins1444985-v1-Table_' + ('1' if charge > 0 else '2') + '.csv'
+    cme     = 17.34 #GeV
+    MN      = 0.9389 # GeV, average nucleon mass
+    Elab    = 160.   # GeV, muon beam energy
+
+    # The HEPData csv contains several blocks separated by blank lines:
+    # pi+ multiplicities, pi- multiplicities, VM(pi+), VM(pi-), VM(DIS),
+    # RC(pi+), RC(pi-). Read the requested multiplicity block.
+    blocks = []
+    with open(infile, encoding='utf-8') as fin:
+        current = []
+        for line in fin:
+            line = line.strip()
+            if line.startswith('#'):
+                continue
+            if line == '':
+                if current:
+                    blocks.append(current)
+                current = []
+                continue
+            current.append(line.split(','))
+        if current:
+            blocks.append(current)
+    block = blocks[0] if charge > 0 else blocks[1]
+    header, rows = block[0], block[1:]
+    if len(header) != 14 or not header[9].startswith('π' + ('⁺' if charge > 0 else '⁻')):
+        sys.exit('filter_COMPASS_PI_2025: unexpected block structure in ' + infile)
+    data = pd.DataFrame([[float(v) for v in r] for r in rows])
+    ndata = len(data)
+    # columns: 0-2 x (mid, low, high), 3-5 y, 6-8 z, 9 M, 10-11 stat +/-, 12-13 sys +/-
+
+    # Bin averages from the 2017 table (columns: <x>, xlow, xhigh, <y>,
+    # ylow, yhigh, <Q2>, <z>, zlow, zhigh, M, stat+, stat-, sys+, sys-)
+    old = pd.read_csv(oldfile, skiprows=14, sep=',', header=None,
+                      usecols=range(15), engine='python')
+    key = lambda xl, xh, yl, yh, zl, zh: tuple(round(v, 4) for v in (xl, xh, yl, yh, zl, zh))
+    avg = {key(r[1], r[2], r[4], r[5], r[8], r[9]): (r[0], r[3], r[7], r[6])
+           for r in old.itertuples(index=False)}
+
+    kin = []
+    nfallback = 0
+    for i in range(ndata):
+        k = key(data.iloc[i,1], data.iloc[i,2], data.iloc[i,4], data.iloc[i,5], data.iloc[i,7], data.iloc[i,8])
+        if k in avg:
+            kin.append(avg[k])
+        else:
+            nfallback += 1
+            xm, ym, zm = data.iloc[i,0], data.iloc[i,3], data.iloc[i,6]
+            kin.append((xm, ym, zm, xm * ym * 2 * MN * Elab))
+    if nfallback > 0:
+        print('filter_COMPASS_PI_2025: %d bins not found in %s, using midpoints' % (nfallback, oldfile))
+
+    with open(nameexp + '.yaml', 'w') as f:
+        print('dependent_variables:', file=f)
+        print('- header: {title: "COMPASS 2025 $\\\\pi^' + latex + '$ Multiplicities"}', file=f)
+        print('  qualifiers:', file=f)
+        print('  - {name: process, value: SIDIS}', file=f)
+        print('  - {name: observable, value: dsigma/dxdydz}', file=f)
+        print('  - {name: target_isoscalarity, value: 0.5}', file=f)
+        print('  - {name: prefactor, value: 1}', file=f)
+        print('  - {name: Vs, value: ', cme, ', units: GeV}', file=f)
+        print('  - {name: Q, low: 1, high: 7.745966692414834, integrate: true}', file=f)
+        print('  - {name: x, low: 0.004, high: 0.4, integrate: true}', file=f)
+        print('  - {name: z, low: 0.2, high: 0.85, integrate: true}', file=f)
+        print('  - {name: PS_reduction, W: 5, ymin: 0.1, ymax: 0.7}', file=f)
+        print('  - {name: hadron, value: PI}', file=f)
+        print('  - {name: charge, value: %d}' % charge, file=f)
+        print('  values:', file=f)
+
+        for i in range(ndata):
+            stat = data.iloc[i,10]
+            syst = data.iloc[i,12]
+            mult = data.iloc[i,9]
+            print('  - errors:', file=f)
+            print('    - {label: unc, value: %7.5f}' % (np.sqrt(stat**2+(0.6*syst)**2)), file=f)
+            print('    - {label: add, value: %7.5f}' % (0.8*syst/mult), file=f)
+            print('    value: ', mult, file=f)
+
+        print('independent_variables:', file=f)
+        print('- header: {name: "z"}', file=f)
+        print('  values:', file=f)
+        for i in range(ndata):
+            print('  - {high: %7.5f, low: %7.5f, value: %7.5f}'
+                  % (data.iloc[i,8], data.iloc[i,7], kin[i][2]), file=f)
+        print('- header: {name: "x"}', file=f)
+        print('  values:', file=f)
+        for i in range(ndata):
+            print('  - {high: %7.5f, low: %7.5f, value: %7.5f}'
+                  % (data.iloc[i,2], data.iloc[i,1], kin[i][0]) , file=f)
+        print('- header: {name: "y"}', file=f)
+        print('  values:', file=f)
+        for i in range(ndata):
+            print('  - {high: %7.5f, low: %7.5f, value: %7.5f}'
+                  % (data.iloc[i,5], data.iloc[i,4], kin[i][1]) , file=f)
+        print('- header: {name: "Q2"}', file=f)
+        print('  values:', file=f)
+        for i in range(ndata):
+            print('  - {high: %7.5f, low: %7.5f, value: %7.5f}'
+                  % (kin[i][3], kin[i][3], kin[i][3]) , file=f)
+
+def filter_COMPASS_PI_PLUS_2025():
+    filter_COMPASS_PI_2025(+1)
+
+def filter_COMPASS_PI_MINUS_2025():
+    filter_COMPASS_PI_2025(-1)
+
 # Filter data
 #filter_BELLE_KA()
 #filter_BABAR_KA_CONVENTIONAL()
@@ -1517,5 +1640,7 @@ filter_COMPASS_PI_PLUS()
 filter_COMPASS_PI_MINUS()
 filter_COMPASS_PI_PLUS_2024()
 filter_COMPASS_PI_MINUS_2024()
+filter_COMPASS_PI_PLUS_2025()
+filter_COMPASS_PI_MINUS_2025()
 filter_BESIII_PIp()
 filter_BESIII_PIm()
